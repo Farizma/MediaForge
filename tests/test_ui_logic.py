@@ -55,6 +55,16 @@ class Manager:                                      # records what the pages que
     log = _Sig()
 
 
+def settle(page, seconds=20):
+    """Pages read files in the background; pump events until that is finished."""
+    import time
+    from PySide6.QtWidgets import QApplication
+    end = time.time() + seconds
+    while page.loader.busy and time.time() < end:
+        QApplication.processEvents(); time.sleep(0.005)
+    QApplication.processEvents()
+
+
 def media(tmp, name, size="320x180", rate=25, audio=True):
     out = str(Path(tmp) / name)
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc=duration=1:size={size}:rate={rate}"]
@@ -204,7 +214,7 @@ def test_convert_custom_command_replaces_form_settings():
     assert "-c:v copy" in page.actions.cmd.toPlainText() and "libx" not in page.actions.cmd.toPlainText()
     if not FFMPEG:
         return
-    page.add_files([media(tmp, "c.mp4")])
+    page.add_files([media(tmp, "c.mp4")]); settle(page)
     spy = Spy(); convert.alert = spy
     page.custom.setText("-i {input} -c:v copy")                          # no {output}: refuse to queue
     page.add_to_queue()
@@ -250,6 +260,8 @@ def test_convert_queues_files_without_overwriting():
     m, page = Manager(), None
     page = convert.ConvertPage(Settings(), m, PresetStore(Path(tmp) / "p.json"))
     page.add_files([a, b, a, str(Path(tmp) / "missing.mp4")])            # a duplicate and a missing file are ignored
+    assert page.loader.busy, "reading must happen in the background, not block the window"
+    settle(page)
     assert len(page._paths()) == 2 and "Video:" in page.info.text()
     page.files.setCurrentRow(1)
     assert "b.mp4" in page.actions.cmd.toPlainText() and "a.mp4" not in page.actions.cmd.toPlainText().split("-i")[1], \
@@ -274,7 +286,7 @@ def test_join_reorder_sort_and_command():
     tmp = tempfile.mkdtemp()
     paths = [media(tmp, n, s, r, aud) for n, s, r, aud in (("clip10.mp4", "320x180", 25, True), ("clip2.mp4", "640x360", 30, False), ("clip1.mp4", "320x180", 25, True))]
     m = Manager(); page = join.JoinPage(Settings(), m)
-    page.add_files(paths)
+    page.add_files(paths); settle(page)
     names = lambda: [Path(p).name for p in page._paths()]       # noqa: E731
     assert names() == ["clip10.mp4", "clip2.mp4", "clip1.mp4"]
     page._sort()
@@ -289,7 +301,7 @@ def test_join_reorder_sort_and_command():
     page.add_to_queue()
     assert len(m.jobs) == 1 and isinstance(m.jobs[0], FFmpegJob) and not spy.calls
     assert m.jobs[0].duration and m.jobs[0].output_path.endswith("joined.mp4")
-    page._clear(); page.add_files(paths[:1]); page.add_to_queue()
+    page._clear(); page.add_files(paths[:1]); settle(page); page.add_to_queue()
     assert spy.calls and "Can't join" in spy.calls[-1][0]
 
 
@@ -503,3 +515,37 @@ def test_toasts_dismissed_early_do_not_touch_deleted_widgets():
         sys.excepthook, _motion.reduced_motion = old, snap
     assert not errors, errors[0]
     assert not toaster.toasts
+
+
+@qt
+def test_reading_files_shows_progress_and_can_be_cancelled(monkeypatch):
+    from mediaforge.core.presets import PresetStore
+    from mediaforge.core.probe import MediaInfo
+    from mediaforge.ui import loader as loader_mod
+    from mediaforge.ui.pages import convert
+    import time
+    tmp = Path(tempfile.mkdtemp())
+    files = []
+    for i in range(6):
+        f = tmp / f"v{i}.mp4"; f.write_bytes(b"x"); files.append(str(f))
+    monkeypatch.setattr(loader_mod, "probe", lambda ff, path: (time.sleep(0.05), MediaInfo(path, duration=1.0))[1])
+    page = convert.ConvertPage(Settings(), Manager(), PresetStore(tmp / "p.json"))
+    page._ffprobe = lambda: "ffprobe"
+    seen = []
+    page.loader.progress.connect(lambda r, t: seen.append((r, t)))
+    page.add_files(files)
+    assert page.loader.busy and seen[0] == (0, 6)
+    settle(page)
+    assert seen[-1] == (6, 6) and len(page._paths()) == 6 and not page._strip.isVisible()
+    page.add_files(files[:1] + [str(tmp / "w.mp4")])                       # already listed / missing: nothing to read
+    assert not page.loader.busy
+    page._clear()
+    page.add_files(files)
+    page.loader.cancel()
+    settle(page)
+    assert len(page._paths()) < 6 and not page.loader.busy, "cancel must stop reading the rest"
+    from mediaforge.ui.pages import tool
+    spy = Spy(); tool.alert = spy
+    page._clear(); page.add_files(files); page.add_to_queue()
+    assert spy.calls and "Still reading" in spy.calls[-1][0], "queueing mid-read must wait"
+    page.loader.cancel(); settle(page)
