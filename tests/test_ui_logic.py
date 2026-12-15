@@ -191,6 +191,54 @@ def test_convert_defaults_container_switch_and_preview():
 
 
 @qt
+def test_convert_custom_command_replaces_form_settings():
+    from mediaforge.core.presets import PresetStore
+    from mediaforge.ui.pages import convert
+    from mediaforge.core.jobs import FFmpegJob
+    tmp = tempfile.mkdtemp()
+    m = Manager()
+    page = convert.ConvertPage(Settings(), m, PresetStore(Path(tmp) / "p.json"))
+    page.custom_on.setChecked(True)
+    assert not any(g.isEnabled() for g in page._replaced) and not page.bar.isEnabled()
+    page.custom.setText("-i {input} -c:v copy {output}")
+    assert "-c:v copy" in page.actions.cmd.toPlainText() and "libx" not in page.actions.cmd.toPlainText()
+    if not FFMPEG:
+        return
+    page.add_files([media(tmp, "c.mp4")])
+    spy = Spy(); convert.alert = spy
+    page.custom.setText("-i {input} -c:v copy")                          # no {output}: refuse to queue
+    page.add_to_queue()
+    assert spy.calls and "{output}" in spy.calls[-1][1] and not m.jobs
+    page.custom.setText("-i {input} -c:v copy {output}")
+    page.add_to_queue()
+    assert len(m.jobs) == 1 and m.jobs[0].cmd[-1].endswith("_converted.mp4") and "copy" in m.jobs[0].cmd
+    page._clear()
+    page.custom_on.setChecked(False)
+    assert all(g.isEnabled() for g in page._replaced) and page.bar.isEnabled()
+
+
+@qt
+def test_add_folder_adds_every_media_file_inside():
+    from mediaforge.core.presets import PresetStore
+    from mediaforge.ui.pages import convert, tool
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "sub").mkdir()
+    for name in ("b.mp4", "a.mkv", "sub/c.mp3", "notes.txt"):
+        (tmp / name).write_bytes(b"x")
+    page = convert.ConvertPage(Settings(), Manager(), PresetStore(tmp / "p.json"))
+    got, spy = [], Spy()
+    page.add_files = got.extend
+    tool.alert = spy
+    tool.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: str(tmp))
+    page._browse_folder()
+    assert [Path(x).name for x in got] == ["a.mkv", "b.mp4", "c.mp3"] and not spy.calls
+    got.clear()
+    tool.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: str(tmp / "sub" / "none"))
+    page._browse_folder()                                              # nothing chosen / empty: nothing added
+    assert not got
+
+
+@qt
 def test_convert_queues_files_without_overwriting():
     if not FFMPEG:
         return

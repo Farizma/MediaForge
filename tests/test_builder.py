@@ -109,3 +109,17 @@ def test_every_preset_builds_without_warnings():
 
 def test_webm_codec_warning():
     assert check_options(EncodeOptions(container="webm", video_codec="libx264"))
+
+
+def test_custom_command_swaps_placeholders_and_keeps_spaced_paths():
+    from mediaforge.core.ffmpeg_builder import build_custom_command, check_custom
+    c = build_custom_command("ffmpeg", "C:/My Videos/in.mkv", "C:/My Videos/out.mp4",
+                             'ffmpeg -i {input} -vf "scale=-2:720" -c:v libx264 {output}')
+    assert c == ["ffmpeg", "-hide_banner", "-y", "-i", "C:/My Videos/in.mkv", "-vf", "scale=-2:720",
+                 "-c:v", "libx264", "C:/My Videos/out.mp4"]
+    assert check_custom("-i {input} -c:v copy {output}") == []
+    assert any("{output}" in w for w in check_custom("-i {input} -c:v copy"))
+    assert any("unbalanced" in w for w in check_custom('-i {input} -metadata title="x {output}'))
+    assert check_custom("   ")
+    with pytest.raises(ValueError):
+        build_custom_command("ffmpeg", "a", "b", '-metadata title="oops {output}')

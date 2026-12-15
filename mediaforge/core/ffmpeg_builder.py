@@ -280,6 +280,36 @@ def build_command(ffmpeg: str, src: str, dst: str, o: EncodeOptions) -> list[str
     return cmd
 
 
+def build_custom_command(ffmpeg: str, src: str, dst: str, template: str) -> list[str]:
+    """A user-written ffmpeg command. {input} and {output} are replaced with the file paths.
+
+    The text is split the way a shell would split it, then the placeholders are swapped in, so a
+    path with spaces stays one argument. A leading "ffmpeg" in the text is ignored. Raises ValueError
+    if the quotes are unbalanced."""
+    tokens = shlex.split(template or "")
+    if tokens and tokens[0].lower() in ("ffmpeg", "ffmpeg.exe"):
+        tokens = tokens[1:]
+    swap = {"{input}": src, "{output}": dst}
+    return [ffmpeg, "-hide_banner", "-y", *(swap.get(t, t) for t in tokens)]
+
+
+def check_custom(template: str) -> list[str]:
+    """Problems that stop a custom command from running. An empty list means it can run."""
+    text = (template or "").strip()
+    if not text:
+        return ["Type a command, for example: -i {input} -c:v libx265 -crf 28 {output}"]
+    try:
+        shlex.split(text)
+    except ValueError:
+        return ["The command has unbalanced quotes."]
+    warn = []
+    if "{input}" not in text:
+        warn.append("The command needs {input} where the input file goes.")
+    if "{output}" not in text:
+        warn.append("The command needs {output} where the output file goes.")
+    return warn
+
+
 def check_options(o: EncodeOptions) -> list[str]:
     """Human-readable warnings about questionable combinations."""
     c = CONTAINERS.get(o.container)
