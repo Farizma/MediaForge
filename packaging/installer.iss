@@ -34,7 +34,7 @@ CloseApplications=yes
 RestartApplications=no
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Check: not IsUpgrade
 
 [Files]
 Source: "..\dist\MediaForge\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -97,6 +97,14 @@ Filename: "{app}\MediaForge.exe"; Description: "Launch {#MyAppName}"; Flags: now
 // registration, so Settings > Apps doesn't list MediaForge twice.
 const
   UserUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5E1B7C2A-9D3F-4B8E-A6C1-7F0D2E4B9A31}_is1';
+
+// True when MediaForge is already installed (for all users, or the per-user way of 1.0.0 - 1.1.0).
+// An update then skips the desktop-shortcut question: the shortcut you chose before stays as it is.
+function IsUpgrade: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5E1B7C2A-9D3F-4B8E-A6C1-7F0D2E4B9A31}_is1')
+         or RegKeyExists(HKCU, UserUninstallKey);
+end;
 
 function DefaultDir(Param: String): String;
 var

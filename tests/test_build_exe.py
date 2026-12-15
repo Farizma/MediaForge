@@ -96,3 +96,10 @@ def test_installer_asks_for_admin_and_launches_mediaforge_unelevated():
     launch = next(l for l in iss.splitlines() if l.startswith('Filename: "{app}\\MediaForge.exe"'))
     assert "runasoriginaluser" in launch, "an elevated MediaForge can't receive files dragged from Explorer"
     assert "DefaultDirName={code:DefaultDir}" in iss and "function DefaultDir" in iss, "per-user copies upgrade in place"
+
+
+def test_installer_does_not_ask_about_the_desktop_shortcut_when_updating():
+    iss = (ROOT / "packaging" / "installer.iss").read_text()
+    task = next(l for l in iss.splitlines() if l.startswith('Name: "desktopicon"; Description'))
+    assert "Check: not IsUpgrade" in task and "function IsUpgrade: Boolean;" in iss
+    assert "RegKeyExists(HKLM" in iss and "RegKeyExists(HKCU, UserUninstallKey)" in iss, "all-users and per-user installs both count"

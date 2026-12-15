@@ -13,7 +13,6 @@ from ...core.join_builder import (
     FIT_MODES, SIZE_PRESETS, JoinOptions, audio_enabled, build_join_command, check_join_options, clip_from_media,
     plan_summary, uses_x26x_presets,
 )
-from ...core.probe import probe
 from ...core.util import display_cmd, fmt_duration
 from ..form import F, Form
 from ..kit import Field, Group, Pager, PathField, Row, Stack, Switch, alert, feedback
@@ -51,6 +50,9 @@ class JoinPage(ToolPage):
         reorder_rows = ((("Move up", "arrow-up", "plain", lambda: self._move(-1)), ("Move down", "arrow-down", "plain", lambda: self._move(1)),
                          ("Sort by name", "sort", "plain", self._sort), ("Reverse", "reverse", "plain", self._reverse)),)
         self._cache: dict = {}
+        self._order: list = []
+        self._inflight: set = set()
+        self._rejected: list = []
         self._prev_container = "mp4"
         self.form = f = Form(JoinOptions, SPECS)
         self.outdir = PathField("dir", placeholder="Settings default, or next to the first clip")
@@ -108,23 +110,31 @@ class JoinPage(ToolPage):
         if not ffprobe:
             alert(self, "ffprobe not found", "Joining needs ffprobe to read each clip. Install it, or set its path in Settings.")
             return
-        rejected = []
-        for raw in paths:
-            p = str(Path(raw))
-            if not Path(p).is_file():
-                continue
-            if p not in self._cache:
-                info = probe(ffprobe, p)
-                try:
-                    if info is None:
-                        raise ValueError("not a readable media file")
-                    self._cache[p] = clip_from_media(info)
-                except ValueError as exc:
-                    rejected.append(f"{Path(p).name}: {exc}")
-                    continue
-            self._append(p)                      # the same clip may appear more than once on purpose
-        if rejected:
-            alert(self, "Some files were skipped", "\n".join(rejected))
+        # a clip already read is added at once; the rest are probed in the background, keeping the order given
+        self._order += [str(Path(raw)) for raw in paths if Path(raw).is_file()]
+        new = [p for p in dict.fromkeys(self._order) if p not in self._cache and p not in self._inflight]
+        self._inflight |= set(new)
+        self.read_files(new)
+        if not self.loader.busy:
+            self.files_loaded(False)
+
+    def file_read(self, p: str, info) -> None:
+        self._inflight.discard(p)
+        try:
+            if info is None:
+                raise ValueError("not a readable media file")
+            self._cache[p] = clip_from_media(info)
+        except ValueError as exc:
+            self._rejected.append(f"{Path(p).name}: {exc}")
+
+    def files_loaded(self, cancelled: bool) -> None:
+        order, self._order = self._order, []
+        for p in order:
+            if p in self._cache:
+                self._append(p)                  # the same clip may appear more than once on purpose
+        if self._rejected:
+            alert(self, "Some files were skipped", "\n".join(self._rejected))
+            self._rejected = []
         self.files_changed()
 
     def files_changed(self) -> None:
@@ -176,6 +186,8 @@ class JoinPage(ToolPage):
                                  if clips else "Add two or more clips to see the command.")
 
     def add_to_queue(self) -> None:
+        if self.still_reading():
+            return
         ff = self._ffmpeg()
         if not ff:
             alert(self, "ffmpeg not found", "Install ffmpeg, or set its location in Settings.")

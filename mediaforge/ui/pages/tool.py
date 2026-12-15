@@ -7,7 +7,8 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...core import binaries
-from ..kit import ActionBar, AdaptiveSplit, Button, DropList, Label, Page, alert
+from ..kit import ActionBar, AdaptiveSplit, Button, DropList, Label, Page, ProgressBar, alert
+from ..loader import Loader
 from ..kit.theme import SPACE, theme
 
 MEDIA_FILTER = ("Media files (*.mp4 *.mkv *.webm *.mov *.avi *.flv *.wmv *.m4v *.ts *.mts *.3gp "
@@ -53,8 +54,53 @@ class ToolPage(Page):
                 row.addWidget(b)
             row.addStretch(1)
             lay.addLayout(row)
+        lay.addWidget(self._load_strip())
         lay.addWidget(self.info)
         return panel
+
+    def _load_strip(self) -> QWidget:
+        """Shown only while files are being read: what is happening, a bar, and a way out."""
+        self.loader = Loader(self)
+        self.load_text, self.load_bar = Label("", "callout", "label2"), ProgressBar()
+        cancel = Button("Cancel", "x", "plain")
+        cancel.clicked.connect(self.loader.cancel)
+        strip = QWidget()
+        lay = QVBoxLayout(strip)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(theme.px(SPACE["xs"]))
+        top = QHBoxLayout()
+        top.addWidget(self.load_text, 1)
+        top.addWidget(cancel)
+        lay.addLayout(top)
+        lay.addWidget(self.load_bar)
+        strip.hide()
+        self._strip = strip
+        self.loader.progress.connect(self._on_load_progress)
+        self.loader.item.connect(self.file_read)
+        self.loader.finished.connect(self._on_load_done)
+        return strip
+
+    def _on_load_progress(self, read: int, total: int) -> None:
+        self._strip.show()
+        self.load_text.setText(f"Reading file {min(read + 1, total)} of {total}...")
+        self.load_bar.setValue(100 * read / max(total, 1))
+
+    def _on_load_done(self, cancelled: bool) -> None:
+        self._strip.hide()
+        self.load_bar.setValue(0)
+        self.files_loaded(cancelled)
+
+    def read_files(self, paths: list) -> None:
+        """Probe paths in the background; file_read() gets each result, files_loaded() runs at the end."""
+        self.loader.start(paths, self._ffprobe())
+
+    def still_reading(self) -> bool:
+        if self.loader.busy:
+            alert(self, "Still reading files", "Wait for the files to finish loading, or press Cancel.")
+        return self.loader.busy
+
+    def file_read(self, path: str, info) -> None: raise NotImplementedError
+    def files_loaded(self, cancelled: bool) -> None: raise NotImplementedError
 
     # -- files
     def _paths(self) -> list[str]:

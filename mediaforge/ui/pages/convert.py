@@ -13,7 +13,6 @@ from ...core.ffmpeg_builder import (
 )
 from ...core.jobs import FFmpegJob
 from ...core.presets import build_options
-from ...core.probe import probe
 from ...core.util import display_cmd
 from ..form import F, Form
 from ..kit import Field, Group, PathField, Row, Stack, Switch, Pager, alert, feedback
@@ -41,6 +40,8 @@ class ConvertPage(ToolPage):
     def __init__(self, settings, manager, presets) -> None:
         super().__init__("Convert", "Re-encode, trim, resize, or pull out the audio.", settings, manager, "Add to Queue", "play")
         self._info: dict = {}
+        self._pending: set = set()
+        self._rejected: list = []
         self._kind = "video"
         self.form = f = Form(EncodeOptions, SPECS)
         self.outdir = PathField("dir", placeholder="Settings default, or next to each file")
@@ -121,26 +122,35 @@ class ConvertPage(ToolPage):
         return paths[0] if paths else None
 
     def add_files(self, paths: list) -> None:
-        from PySide6.QtWidgets import QListWidgetItem
-        existing, ffprobe, rejected = set(self._paths()), self._ffprobe(), []
+        known = set(self._paths()) | self._pending
+        todo = []
         for raw in paths:
             p = str(Path(raw))
-            if p in existing or not Path(p).is_file():
-                continue
-            info = probe(ffprobe, p)
-            if ffprobe and info is None:
-                rejected.append(Path(p).name)
-                continue
-            self._info[p] = info
-            item = QListWidgetItem(Path(p).name)
-            item.setData(Qt.ItemDataRole.UserRole, p)
-            item.setToolTip(p)
-            self.files.addItem(item)
-            existing.add(p)
-        if rejected:
-            alert(self, "Some files were skipped", "These aren't recognised as media:\n\n" + "\n".join(rejected))
-        if self.files.currentRow() < 0 and self.files.count():
+            if p not in known and Path(p).is_file():
+                known.add(p)
+                todo.append(p)
+        self._pending |= set(todo)
+        self.read_files(todo)
+
+    def file_read(self, p: str, info) -> None:
+        from PySide6.QtWidgets import QListWidgetItem
+        self._pending.discard(p)
+        if self._ffprobe() and info is None:
+            self._rejected.append(Path(p).name)
+            return
+        self._info[p] = info
+        item = QListWidgetItem(Path(p).name)
+        item.setData(Qt.ItemDataRole.UserRole, p)
+        item.setToolTip(p)
+        self.files.addItem(item)
+        if self.files.currentRow() < 0:
             self.files.setCurrentRow(0)
+
+    def files_loaded(self, cancelled: bool) -> None:
+        self._pending.clear()
+        if self._rejected:
+            alert(self, "Some files were skipped", "These aren't recognised as media:\n\n" + "\n".join(self._rejected))
+            self._rejected = []
         self.files_changed()
 
     def files_changed(self) -> None:
@@ -185,6 +195,8 @@ class ConvertPage(ToolPage):
         self.actions.set_warnings(warnings)
 
     def add_to_queue(self) -> None:
+        if self.still_reading():
+            return
         ff = self._ffmpeg()
         if not ff:
             alert(self, "ffmpeg not found", "Install ffmpeg, or set its location in Settings.")
