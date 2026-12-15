@@ -8,7 +8,8 @@ from PySide6.QtCore import Qt
 from ...core import binaries
 from ...core.ffmpeg_builder import (
     AUDIO_CODECS, CONTAINERS, DEFAULT_PRESET, LOSSLESS_AUDIO, PRESET_FIELDS, PRESETS, VIDEO_CODECS, X26X, X26X_PRESETS,
-    EncodeOptions, build_command, check_options, effective_duration, make_output_path, preset_values,
+    EncodeOptions, build_command, build_custom_command, check_custom, check_options, effective_duration,
+    make_output_path, preset_values,
 )
 from ...core.jobs import FFmpegJob
 from ...core.presets import build_options
@@ -49,17 +50,31 @@ class ConvertPage(ToolPage):
         out.add(Row("File name suffix", self.suffix, wide=True))
         out.add(Row("Overwrite existing files", self.overwrite, "Otherwise a number is added: name (1).mp4"))
         self.bar = PresetBar(presets, "ffmpeg", PRESETS, lambda: preset_values(self.options()))
+        # Format stays live: it sets the output file's extension. The groups below are what a custom command replaces.
+        self._replaced = [f.group("Video", "", "video_codec", "crf", "preset", "resolution", "fps"),
+                          f.group("Audio", "", "audio_codec", "audio_bitrate"),
+                          f.group("Trim", "Leave both empty to convert the whole file.", "start", "end"),
+                          f.group("Advanced", "", "extra_args")]
+        self.custom_on, self.custom = Switch(), Field("", "")
+        self.custom.setPlaceholderText("-i {input} -c:v libx265 -crf 28 -c:a copy {output}")
+        cmd = Group("Custom command", "Replaces the settings on the other pages. Use {input} and {output} for the file paths. "
+                                      "Format still sets the file extension; the output folder, suffix and overwrite options still apply.")
+        cmd.add(Row("Use custom command", self.custom_on, "Ffmpeg arguments only. The app adds ffmpeg and the -y flag."))
+        cmd.add(Row("Command", self.custom, wide=True))
         pager = Pager([
-            ("Video", Stack(f.group("Format", "", "container"), f.group("Video", "", "video_codec", "crf", "preset", "resolution", "fps"))),
-            ("Audio", Stack(f.group("Audio", "", "audio_codec", "audio_bitrate"))),
-            ("Trim", Stack(f.group("Trim", "Leave both empty to convert the whole file.", "start", "end"))),
-            ("Output", Stack(out, f.group("Advanced", "", "extra_args"))),
+            ("Video", Stack(f.group("Format", "", "container"), self._replaced[0])),
+            ("Audio", Stack(self._replaced[1])),
+            ("Trim", Stack(self._replaced[2])),
+            ("Output", Stack(out, self._replaced[3])),
+            ("Custom", Stack(cmd)),
         ])
         self.finish(self.file_panel("Input files"), Stack(self.bar, pager, spacing="l"))
         f.changed.connect(self._on_form)
         self.bar.chosen.connect(self._on_preset)
         for w in (self.outdir, self.suffix, self.overwrite):
             w.changed.connect(self.refresh)
+        self.custom_on.changed.connect(self._on_custom_switch)
+        self.custom.changed.connect(self.refresh)
         self.refresh_binaries()
         self.bar.select(DEFAULT_PRESET)
 
@@ -142,6 +157,18 @@ class ConvertPage(ToolPage):
         return make_output_path(src, self._out_dir(), self.suffix.value(), CONTAINERS[o.container].ext,
                                 self.overwrite.value(), taken)
 
+    def _on_custom_switch(self) -> None:
+        on = self.custom_on.value()
+        for group in self._replaced:
+            group.setEnabled(not on)
+        self.bar.setEnabled(not on)
+        self.refresh()
+
+    def _command(self, src: str, dst: str, ff: str, o: EncodeOptions) -> list[str]:
+        if self.custom_on.value():
+            return build_custom_command(ff, src, dst, self.custom.text())
+        return build_command(ff, src, dst, o)
+
     def refresh(self) -> None:
         o = self.options()
         self._state(o)
@@ -151,10 +178,11 @@ class ConvertPage(ToolPage):
                 dst = str(self._output_for(src, o))
             else:
                 src, dst = "<input file>", f"<output file>.{CONTAINERS[o.container].ext}"
-            self.actions.set_preview(display_cmd(build_command(ff, src, dst, o)))
+            self.actions.set_preview(display_cmd(self._command(src, dst, ff, o)))
         except ValueError:
             self.actions.set_preview("(fix the problems shown above)")
-        self.actions.set_warnings(check_options(o))
+        warnings = check_custom(self.custom.text()) if self.custom_on.value() else check_options(o)
+        self.actions.set_warnings(warnings)
 
     def add_to_queue(self) -> None:
         ff = self._ffmpeg()
@@ -166,10 +194,21 @@ class ConvertPage(ToolPage):
             alert(self, "No files", "Add at least one input file first.")
             return
         o = self.options()
-        problems = [w for w in check_options(o) if w.startswith(("Invalid", "End time", "Audio is set"))]
-        if problems:
-            alert(self, "Check your settings", "\n".join(problems))
-            return
+        if self.custom_on.value():
+            problems = check_custom(self.custom.text())
+            if not problems:
+                try:
+                    build_custom_command(ff, "x", "y", self.custom.text())
+                except ValueError as exc:
+                    problems = [str(exc)]
+            if problems:
+                alert(self, "Check your custom command", "\n".join(problems))
+                return
+        else:
+            problems = [w for w in check_options(o) if w.startswith(("Invalid", "End time", "Audio is set"))]
+            if problems:
+                alert(self, "Check your settings", "\n".join(problems))
+                return
         taken: set = set()
         for src in paths:
             dst = self._output_for(src, o, taken)
@@ -179,7 +218,10 @@ class ConvertPage(ToolPage):
                 alert(self, "Output folder", f"Can't create {dst.parent}:\n{exc}")
                 return
             info = self._info.get(src)
-            self.manager.add(FFmpegJob(Path(src).name, build_command(ff, src, str(dst), o),
-                                       effective_duration(info.duration if info else None, o), str(dst)))
+            duration = info.duration if info else None
+            if not self.custom_on.value():
+                duration = effective_duration(duration, o)
+            self.manager.add(FFmpegJob(Path(src).name, self._command(src, str(dst), ff, o),
+                                       duration, str(dst)))
         feedback.confirm()
         self.jobs_added.emit(len(paths))

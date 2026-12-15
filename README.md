@@ -86,6 +86,11 @@ A Windows-native take on the macOS / iOS look, built from one small design syste
   to change what runs next (or select one and press `Alt+Up` / `Alt+Down`). Files dropped on the MediaForge icon
   or opened with Explorer's *Open with > MediaForge* open in Convert; if MediaForge is already running, the files
   go to that window instead of opening a second one.
+- **Add folder** - on Convert and Join, *Add folder* adds every video and audio file inside a folder, subfolders
+  included (the same scan as dropping a folder, up to 500 files). Each file becomes its own job in the queue.
+- **Custom command** - on Convert, the *Custom* page replaces the Video, Audio, Trim and Advanced settings with an
+  ffmpeg command you write. Use `{input}` and `{output}` for the file paths; *Format* still sets the output
+  extension, and the output folder, suffix and overwrite options still apply.
 - **Look** - dark colourways on near-black (Midnight Obsidian by default; pick another in
   *Settings > Appearance*, it previews live), white-tint glass buttons and cards with hairline edges, a white primary
   button, a soft glow from the top of the page in the highlight colour, colour icon tiles in the sidebar, and mono

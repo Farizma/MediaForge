@@ -7,7 +7,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...core import binaries
-from ..kit import ActionBar, AdaptiveSplit, Button, DropList, Label, Page
+from ..kit import ActionBar, AdaptiveSplit, Button, DropList, Label, Page, alert
 from ..kit.theme import SPACE, theme
 
 MEDIA_FILTER = ("Media files (*.mp4 *.mkv *.webm *.mov *.avi *.flv *.wmv *.m4v *.ts *.mts *.3gp "
@@ -37,8 +37,8 @@ class ToolPage(Page):
         self.files.files_dropped.connect(self.add_files)
         self.files.currentItemChanged.connect(lambda *_: self.files_changed())     # selecting a file updates info + preview
         self.info = Label("", "callout", "label2", wrap=True)
-        rows = [(("Add files", "file-plus", "secondary", self._browse), ("Remove", "minus", "plain", self._remove),
-                 ("Clear", "x", "plain", self._clear)), *extra_rows]
+        rows = [(("Add files", "file-plus", "secondary", self._browse), ("Add folder", "folder", "secondary", self._browse_folder),
+                 ("Remove", "minus", "plain", self._remove), ("Clear", "x", "plain", self._clear)), *extra_rows]
         panel = QWidget()
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -65,6 +65,20 @@ class ToolPage(Page):
         paths, _ = QFileDialog.getOpenFileNames(self, "Select media files", "", MEDIA_FILTER)
         if paths:
             self.add_files(paths)
+
+    def _browse_folder(self) -> None:
+        """Every media file inside the chosen folder, subfolders included (same scan as dropping a folder)."""
+        from ..dropzone import MAX_FOUND, expand
+        folder = QFileDialog.getExistingDirectory(self, "Select a folder of media files")
+        if not folder:
+            return
+        found = expand([folder])
+        if not found:
+            alert(self, "No media files", "That folder has no media files in it.")
+            return
+        self.add_files(found)
+        if len(found) >= MAX_FOUND:
+            alert(self, "Folder limit", f"Only the first {MAX_FOUND} media files were added.")
 
     def _remove(self) -> None:
         for item in self.files.selectedItems():
